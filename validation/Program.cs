@@ -4,6 +4,12 @@ using static ContractTransport;
 
 int passed = 0;
 async Task Test(string name, Func<Task> action) { try { await action(); Console.WriteLine("PASS " + name); passed++; } catch(Exception e) { Console.WriteLine("FAIL " + name + ": " + e.Message); Environment.ExitCode = 1; } }
+if(args.Contains("--recovery-only")){
+    await Test("Allowlisted telemetry supersedes stale unconfirmed writes at most once",BridgeScenario.AutomaticTelemetryRecovery);
+    await Test("Actual bridge restart readback, drift and unavailable journal",BridgeScenario.DurableRestart);
+    await Test("Legacy journals, atomic supersession and unsent replacement restart",RecoveryScenarios.LegacyAndUnsentReplacement);
+    return;
+}
 const string id = "32cfddc0-411f-5b9e-9a6d-442cb62fecbb";
 const string stream = "b6d184ee-e137-44aa-b9b1-14bc704cd25d";
 await Test("Security upgrade preserves encrypted credentials, settings and recovery bindings", SecurityScenarios.QueryUpgrade);
@@ -123,8 +129,10 @@ await Test("Explicit v1 migration and encrypted API secrets", ExtensionScenarios
 await Test("Mixed v5/v6 recipient fanout, source failure and safe recovery", ExtensionScenarios.FanoutAndRecovery);
 await Test("Extension gate and paused instance prohibit source requests/writes", ExtensionScenarios.FeatureGateAndPaused);
 await Test("Durable journal crash windows and confirmed commit",RecoveryScenarios.CrashWindows);
+await Test("Allowlisted telemetry supersedes stale unconfirmed writes at most once",BridgeScenario.AutomaticTelemetryRecovery);
 await Test("Actual bridge restart readback, drift and unavailable journal",BridgeScenario.DurableRestart);
 await Test("External observation ordering survives process restart",ExtensionScenarios.DurableSourceOrdering);
+await Test("Legacy journals, atomic supersession and unsent replacement restart",RecoveryScenarios.LegacyAndUnsentReplacement);
 await Test("Corrupt/incomplete journal holds writes",RecoveryScenarios.CorruptAndIncomplete);
 await Test("Journal disk-full, single writer and changed binding",RecoveryScenarios.StorageAndBinding);
 await Test("Bounded diagnostic export secret canaries",RecoveryScenarios.ExportRedaction);

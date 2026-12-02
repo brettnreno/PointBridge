@@ -54,11 +54,15 @@ var operationDeadlineSeconds = builder.Configuration.GetValue("Reliability:Opera
 var concurrentChecks = builder.Configuration.GetValue("Reliability:MaxConcurrentChecks", 8);
 if (reconciliationSeconds is < 1 or > 3600 || operationDeadlineSeconds is < 1 or > 300 || concurrentChecks is < 2 or > 32)
     throw new InvalidOperationException("Invalid reliability settings: reconciliation 1-3600 seconds, operation deadline 1-300 seconds, concurrent checks 2-32.");
+var recoveryMappings = builder.Configuration.GetSection("Reliability:AutoRecoverTelemetryMappings").Get<string[]>() ?? [];
+if (recoveryMappings.Length > 4096 || recoveryMappings.Any(id => !Guid.TryParseExact(id,"D",out _)))
+    throw new InvalidOperationException("Automatic telemetry recovery requires a list of valid mapping IDs.");
 builder.Services.AddSingleton(sp => new Bridge(sp.GetRequiredService<Store>())
 {
     HealthCheckInterval = TimeSpan.FromSeconds(reconciliationSeconds),
     OperationDeadline = TimeSpan.FromSeconds(operationDeadlineSeconds),
-    MaxConcurrentChecks = concurrentChecks
+    MaxConcurrentChecks = concurrentChecks,
+    AutoRecoverTelemetryMappings = recoveryMappings.ToHashSet(StringComparer.OrdinalIgnoreCase)
 });
 var loginOnly = builder.Configuration.GetValue<bool>("Acceptance:LoginOnly");
 var allowConnectionTests = loginOnly && builder.Configuration.GetValue<bool>("Acceptance:AllowConnectionTests");

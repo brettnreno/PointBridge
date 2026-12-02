@@ -53,6 +53,45 @@ public static class RecoveryScenarios
         using var final=new RecoveryJournal(dir);Expect(()=>final.Read("mapping",new string('B',64)),"journal-config-changed");
         using var concurrent=new RecoveryJournal(dir);Expect(()=>concurrent.Read("mapping",Binding),"journal-unavailable");return Task.CompletedTask;
     }
+    public static Task LegacyAndUnsentReplacement()
+    {
+        var dir=Dir();
+        const string id="legacy";
+        var key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id)));
+        // Reproduce the published 1.2.7 wire bytes without using the new writer or DeliveryRecord.
+        var oldRecords=$$$"""{"{{{key}}}":{"binding":"{{{Binding}}}","valueHash":"{{{Hash}}}","phase":"submitted","operation":"98562968-ef79-4500-8178-1da8d617d4fa","at":"2026-11-26T21:20:00+00:00","sourceObservedAt":null}}""";
+        var checksum=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(oldRecords)));
+        var file=Path.Combine(dir,"delivery-journal.json");
+        File.WriteAllText(file,$$"""{"version":1,"checksum":"{{checksum}}","records":{{oldRecords}}}""");
+        var legacy=File.ReadAllBytes(file);
+        var freshHash=RecoveryJournal.ValueHash(JsonValue.Create(43)!);
+        using(var failed=new RecoveryJournal(dir,()=>throw new IOException("synthetic disk full"))){
+            var old=failed.Read(id,Binding)!;
+            Check(old.Operation=="98562968-ef79-4500-8178-1da8d617d4fa","pinned legacy checksum loads");
+            Expect(()=>failed.TryReplacePending(id,Binding,old,freshHash,false),"journal-unavailable");
+        }
+        Check(legacy.SequenceEqual(File.ReadAllBytes(file)),"failed recovery commit leaves the original intact");
+        DeliveryRecord intent;
+        using(var writer=new RecoveryJournal(dir)){
+            var old=writer.Read(id,Binding)!;
+            intent=writer.TryReplacePending(id,Binding,old,Hash,false)!;
+            Check(intent.Operation!=old.Operation && intent.Phase=="intended","archive and replacement intent commit together");
+        }
+        using(var restarted=new RecoveryJournal(dir)){
+            var intentAfterRestart=restarted.Read(id,Binding)!;
+            var refreshed=restarted.TryReplacePending(id,Binding,intentAfterRestart,freshHash,false)!;
+            Check(refreshed.Operation==intent.Operation && refreshed.ValueHash==freshHash,"unsent replacement reuses its operation with a fresh value");
+            var submitted=restarted.Transition(id,refreshed,"submitted");
+            Check(restarted.TryReplacePending(id,Binding,submitted,Hash,false)==null,"submitted replacement cannot be retried");
+        }
+        using(var final=new RecoveryJournal(dir))
+            Check(final.Read(id,Binding)!.ValueHash==freshHash,"final operation stays intact");
+        using(var parsed=JsonDocument.Parse(File.ReadAllText(file)))
+            Check(parsed.RootElement.GetProperty("replacements").GetArrayLength()==1,"refresh does not duplicate or discard legacy evidence");
+        File.WriteAllText(file,File.ReadAllText(file).Replace("98562968-ef79-4500-8178-1da8d617d4fa","98562968-ef79-4500-8178-1da8d617d4fb"));
+        using(var tampered=new RecoveryJournal(dir))Expect(()=>tampered.Read(id,Binding),"journal-corrupt");
+        return Task.CompletedTask;
+    }
     public static Task ExportRedaction()
     {
         var dir=Dir();var store=new Store(new EphemeralDataProtectionProvider(),new(dir));const string canary="SENSITIVE_CANARY_credential_payload_cookie_header";

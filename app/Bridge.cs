@@ -12,6 +12,9 @@ public class Bridge(Store store) : BackgroundService
     public TimeSpan HealthCheckInterval { get; init; } = TimeSpan.FromMinutes(5);
     public TimeSpan OperationDeadline { get; init; } = TimeSpan.FromSeconds(45);
     public int MaxConcurrentChecks { get; init; } = 8;
+    public IReadOnlySet<string> AutoRecoverTelemetryMappings { get; init; } = new HashSet<string>();
+    static readonly TimeSpan PendingRecoveryDelay = TimeSpan.FromMinutes(5);
+    public TimeProvider RecoveryClock { get; init; } = TimeProvider.System;
     readonly RecoveryJournal journal=new(store.DirectoryPath);
     public object RecoveryStatus => journal.Summary();
     readonly ConcurrentDictionary<string, MappingHealth> health = new();
@@ -215,8 +218,9 @@ public class Bridge(Store store) : BackgroundService
                             x.m.SourceValue = value.DeepClone();
                             stage = "source-validation";
                             if (SchemaRules.Validate(value, x.validation.Destination!.Schema) != null) throw new InvalidDataException();
-                            // An earlier request can have committed even if the client timed out.
-                            // Resolve that outcome before issuing a different desired value.
+                            // A timed-out request may already have committed. Read back before considering a new intent.
+                            var valueHash=RecoveryJournal.ValueHash(value);
+                            var replacementNeedsWrite=false;
                             stage="recovery-journal";
                             var record=journal.Read(x.m.Id,binding);
                             if(record?.SourceObservedAt is {} deliveredObservation && state.SourceObservationAt is {} currentObservation && currentObservation<deliveredObservation)
@@ -227,21 +231,40 @@ public class Bridge(Store store) : BackgroundService
                                 await Readback(record.ValueHash, operation, false);
                                 if (state.State != "Healthy")
                                 {
-                                    state = state with { State = "DeliveryUncertain", FailureCode = "prior-write-unconfirmed" };
-                                    x.m.Status = "Prior write unconfirmed - further writes held for review";
-                                    goto Completed;
+                                    if (AutoRecoverTelemetryMappings.Contains(x.m.Id) && x.m.SourceKind=="metasys" &&
+                                        x.m.WriteMode=="attribute" && x.validation.Destination!.Writable &&
+                                        state.FailureCode=="readback-mismatch" && x.m.DestinationValue is JsonValue observed &&
+                                        value is JsonValue && SchemaRules.Validate(observed,x.validation.Destination.Schema)==null &&
+                                        RecoveryClock.GetUtcNow()-record.At>=PendingRecoveryDelay)
+                                    {
+                                        stage="recovery-journal";
+                                        operation.ThrowIfCancellationRequested();
+                                        var currentReadbackMatched=RecoveryJournal.ValueHash(observed)==valueHash;
+                                        var next=journal.TryReplacePending(x.m.Id,binding,record,valueHash,currentReadbackMatched);
+                                        if(next!=null){
+                                            record=next;
+                                            replacementNeedsWrite=!currentReadbackMatched;
+                                            Log("warning",$"mapping={x.m.Id}; code=prior-write-superseded");
+                                        }
+                                    }
+                                    if(record.Phase!="confirmed" && !replacementNeedsWrite){
+                                        state = state with { State = "DeliveryUncertain", FailureCode = "prior-write-unconfirmed" };
+                                        x.m.Status = "Prior write unconfirmed - further writes held for review";
+                                        goto Completed;
+                                    }
                                 }
-                                stage="recovery-journal";
-                                record=journal.Transition(x.m.Id,record,"confirmed");
+                                else{
+                                    stage="recovery-journal";
+                                    record=journal.Transition(x.m.Id,record,"confirmed");
+                                }
                             }
-                            // Record BEFORE sending: a timeout is an uncertain outcome, never an excuse to replay an unchanged write.
-                            var valueHash=RecoveryJournal.ValueHash(value);
-                            var changed = record==null || record.ValueHash!=valueHash;
+                            // Both normal and replacement intents must be marked submitted before sending.
+                            var changed = replacementNeedsWrite || record==null || record.ValueHash!=valueHash;
                             if (changed)
                             {
                                 stage="recovery-journal";
-                                record=journal.Begin(x.m.Id,binding,valueHash,state.SourceObservationAt);
-                                record=journal.Transition(x.m.Id,record,"submitted");
+                                if(!replacementNeedsWrite)record=journal.Begin(x.m.Id,binding,valueHash,state.SourceObservationAt);
+                                record=journal.Transition(x.m.Id,record!,"submitted");
                                 operation.ThrowIfCancellationRequested();
                                 stage = "destination-write"; x.m.Status = "Writing source change";
                                 if (x.m.WriteMode == "command")

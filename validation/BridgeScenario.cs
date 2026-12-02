@@ -224,9 +224,14 @@ public static class BridgeScenario
     }
     public static async Task DurableRestart()
     {
-        foreach(var scenario in new[]{"intended-matches","submitted-matches-new-source","submitted-mismatch","confirmed-drift","binding-changed","disk-unavailable"})
+        foreach(var scenario in new[]{"intended-matches","submitted-matches-new-source","submitted-mismatch","confirmed-drift","binding-changed","command-excluded","disk-unavailable"})
         {
             var env=new FakeEnvironment();var store=TestStore(env,"restart");var mapping=store.Config.Mappings.Single();
+            if(scenario=="command-excluded"){
+                mapping.WriteMode="command";
+                mapping.CommandId="commandIdEnumSet.adjustCommand";
+                mapping.CommandPriority="writePriorityEnumSet.priorityDefault";
+            }
             if(scenario!="disk-unavailable"){
                 using var journal=new RecoveryJournal(store.DirectoryPath);
                 var record=journal.Begin(mapping.Id,RecoveryJournal.Binding(store,mapping,SourceId,DestinationId),RecoveryJournal.ValueHash(JsonValue.Create(10)!));
@@ -236,15 +241,80 @@ public static class BridgeScenario
             if(scenario is "intended-matches" or "submitted-matches-new-source")env.DestinationValues[DestinationId]=10;
             if(scenario=="submitted-matches-new-source")env.SourceValue=11;
             if(scenario=="binding-changed")store.Config.Source.Username="changed-account";
-            using var bridge=new Bridge(store){HealthCheckInterval=TimeSpan.FromMilliseconds(100)};
+            using var bridge=new Bridge(store){
+                HealthCheckInterval=TimeSpan.FromMilliseconds(100),
+                AutoRecoverTelemetryMappings=scenario is "command-excluded" or "binding-changed" or "disk-unavailable"?
+                    new HashSet<string>{mapping.Id}:new HashSet<string>(),
+                RecoveryClock=new AdvanceRecoveryClock()
+            };
             await bridge.StartAsync(default);await bridge.SetArmed(true);
             try{
-                var expected=scenario is "intended-matches" or "submitted-matches-new-source"?"none":scenario=="submitted-mismatch"?"prior-write-unconfirmed":scenario=="confirmed-drift"?"readback-mismatch":scenario=="binding-changed"?"journal-config-changed":"journal-unavailable";
+                var expected=scenario is "intended-matches" or "submitted-matches-new-source"?"none":scenario is "submitted-mismatch" or "command-excluded"?"prior-write-unconfirmed":scenario=="confirmed-drift"?"readback-mismatch":scenario=="binding-changed"?"journal-config-changed":"journal-unavailable";
                 await Until(()=>bridge.Health.Any(h=>h.CompletedChecks>0&&h.FailureCode==expected),"durable restart "+scenario);
                 Check(env.Writes.Count==(scenario=="submitted-matches-new-source"?1:0),"restart never blindly replays uncertain write "+scenario);
                 Check(!bridge.Logs.Any(e=>e.Message.Contains("test")),"recovery diagnostics contain no API credential");
             }finally{await bridge.SetArmed(false);await bridge.StopAsync(default);}
         }
+    }
+    public static async Task AutomaticTelemetryRecovery()
+    {
+        foreach(var scenario in new[]{"lost-ack","never-landed","already-current","retry-still-mismatches","unreliable","missing","not-allowlisted","too-recent"})
+        {
+            var env=new FakeEnvironment{FailNextPatch=scenario=="lost-ack"?2:1};
+            var store=TestStore(env,"recovery");
+            var mapping=store.Config.Mappings.Single();
+            var binding=RecoveryJournal.Binding(store,mapping,SourceId,DestinationId);
+            var originalHash=RecoveryJournal.ValueHash(JsonValue.Create(10)!);
+            using(var original=new Bridge(store)){
+                await original.StartAsync(default);await original.SetArmed(true);
+                try{
+                    await Until(()=>original.Health.Any(h=>h.FailureCode=="destination-write-request-failed"),"uncertain transport "+scenario,8);
+                }finally{await original.SetArmed(false);await original.StopAsync(default);}
+            }
+            DeliveryRecord prior;
+            var journalPath=Path.Combine(store.DirectoryPath,"delivery-journal.json");
+            using(var journal=new RecoveryJournal(store.DirectoryPath))prior=journal.Read(mapping.Id,binding)!;
+            Check(prior.Phase=="submitted" && prior.ValueHash==originalHash,"uncertain operation was durable before I/O");
+            using(var legacy=System.Text.Json.JsonDocument.Parse(File.ReadAllText(journalPath)))
+                Check(legacy.RootElement.GetProperty("version").GetInt32()==1,"legacy format before recovery");
+            env.SourceValue=14;
+            if(scenario=="already-current")env.DestinationValues[DestinationId]=14;
+            if(scenario=="retry-still-mismatches")env.ReadbackOverride=0;
+            if(scenario=="unreliable")env.DestinationUnreliable=true;
+            if(scenario=="missing")env.DestinationMissing=true;
+            var expectedWrites=scenario switch{"lost-ack"=>2,"never-landed"=>1,"retry-still-mismatches"=>1,_=>0};
+            var expectedCode=scenario is "lost-ack" or "never-landed" or "already-current"?"none":"prior-write-unconfirmed";
+            for(var restart=0;restart<2;restart++){
+                using var bridge=new Bridge(store){
+                    AutoRecoverTelemetryMappings=scenario=="not-allowlisted"?new HashSet<string>():new HashSet<string>{mapping.Id},
+                    RecoveryClock=scenario=="too-recent"?TimeProvider.System:new AdvanceRecoveryClock(),
+                    HealthCheckInterval=TimeSpan.FromMilliseconds(120)
+                };
+                await bridge.StartAsync(default);await bridge.SetArmed(true);
+                try{
+                    try { await Until(()=>bridge.Health.Any(h=>h.CompletedChecks>=2&&h.FailureCode==expectedCode),"automatic telemetry recovery "+scenario,8); }
+                    catch { Console.WriteLine($"Recovery fixture {scenario}: {bridge.Status} / {string.Join("; ",bridge.Health.Select(h=>$"{h.State}:{h.FailureCode}:{h.CompletedChecks}"))} / {store.Config.Mappings.Single().Status}"); throw; }
+                    Check(env.Writes.Count==expectedWrites,"bounded attempts "+scenario);
+                    if(scenario is "never-landed" or "lost-ack")Check(env.Writes.Last()==14,"uses current source value");
+                }finally{await bridge.SetArmed(false);await bridge.StopAsync(default);}
+            }
+            using var reopened=new RecoveryJournal(store.DirectoryPath);
+            var current=reopened.Read(mapping.Id,binding)!;
+            if(scenario is "never-landed" or "already-current" or "retry-still-mismatches"){
+                using var json=System.Text.Json.JsonDocument.Parse(File.ReadAllText(journalPath));
+                var archive=json.RootElement.GetProperty("replacements").EnumerateArray().Single();
+                Check(archive.GetProperty("unconfirmed").GetProperty("operation").GetString()==prior.Operation&&
+                    archive.GetProperty("unconfirmed").GetProperty("phase").GetString()=="submitted"&&
+                    archive.GetProperty("replacementOperation").GetString()==current.Operation&&
+                    archive.GetProperty("currentReadbackMatched").GetBoolean()==(scenario=="already-current"),
+                    "original outcome preserved separately "+scenario);
+                Check(current.Phase==(scenario=="retry-still-mismatches"?"submitted":"confirmed"),"replacement state "+scenario);
+            }else if(scenario!="lost-ack")Check(current==prior,"ineligible operation remains unchanged");
+        }
+    }
+    sealed class AdvanceRecoveryClock:TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow()=>DateTimeOffset.UtcNow.AddMinutes(6);
     }
     static FakeStore TestStore(FakeEnvironment env,string id)
     {
@@ -259,7 +329,7 @@ public static class BridgeScenario
     }
     sealed class FakeEnvironment
     {
-        public readonly PushStream Stream=new();public readonly System.Collections.Concurrent.ConcurrentQueue<double> Writes=new();public double SourceValue=10;public bool BlockNextWrite;public int SourceReads,StreamConnections,ActiveRequests,MaxActiveRequests;public double? ReadbackOverride;public bool DestinationUnreliable,SourceUnreliable,SourceFailure,CancelBlockedWrite,StreamForbidden;public string? DestinationFailId;public readonly System.Collections.Concurrent.ConcurrentDictionary<string,double> DestinationValues=new();
+        public readonly PushStream Stream=new();public readonly System.Collections.Concurrent.ConcurrentQueue<double> Writes=new();public double SourceValue=10;public bool BlockNextWrite;public int FailNextPatch;public int SourceReads,StreamConnections,ActiveRequests,MaxActiveRequests;public double? ReadbackOverride;public bool DestinationUnreliable,DestinationMissing,SourceUnreliable,SourceFailure,CancelBlockedWrite,StreamForbidden;public string? DestinationFailId;public readonly System.Collections.Concurrent.ConcurrentDictionary<string,double> DestinationValues=new();
         public TaskCompletionSource WriteStarted=new(TaskCreationOptions.RunContinuationsAsynchronously),ReleaseWrite=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ValueTask Event(string kind,string data)=>Stream.Push($"event: {kind}\ndata: {data}\n\n");
     }
@@ -277,8 +347,11 @@ public static class BridgeScenario
             if(route.EndsWith("/login"))return Json(new JsonObject{["accessToken"]="test",["expires"]=DateTimeOffset.UtcNow.AddHours(1).ToString("O")}.ToJsonString());
             if(route.EndsWith("/stream")){env.StreamConnections++;if(env.StreamForbidden)return new(HttpStatusCode.Forbidden);await env.Event("hello","b6d184ee-e137-44aa-b9b1-14bc704cd25d");return new(HttpStatusCode.OK){Content=new StreamContent(env.Stream)};}
             if(q.Headers.Contains("METASYS-SUBSCRIBE")){var r=new HttpResponseMessage(HttpStatusCode.Accepted);r.Headers.Add("METASYS-SUBSCRIPTION-LOCATION","https://source.test/api/v5/objects/streams/b6d184ee-e137-44aa-b9b1-14bc704cd25d/subscriptions/c9fcb046-4199-4f1c-a3e8-7841be1a3c30");return r;}
-            if(q.Method==HttpMethod.Patch){if(env.DestinationFailId!=null&&route.EndsWith("/"+env.DestinationFailId))return new(HttpStatusCode.ServiceUnavailable);var b=JsonNode.Parse(await q.Content!.ReadAsStringAsync(ct));if(env.BlockNextWrite){env.BlockNextWrite=false;env.WriteStarted.TrySetResult();if(env.CancelBlockedWrite)await env.ReleaseWrite.Task.WaitAsync(ct);else await env.ReleaseWrite.Task;}var written=b!["item"]!["presentValue"]!.GetValue<double>();env.DestinationValues[route.Split('/' )[4]]=written;env.Writes.Enqueue(written);return Json("{}");}
-            if(route.EndsWith("/attributes/presentValue")){if(side=="source"){env.SourceReads++;if(env.SourceFailure)return new(HttpStatusCode.ServiceUnavailable){ReasonPhrase="fixture-secret-not-real"};}var value=side=="source"?env.SourceValue:env.ReadbackOverride??env.DestinationValues.GetValueOrDefault(route.Split('/' )[4]);var data=JsonNode.Parse("{\"item\":{\"presentValue\":"+value.ToString(System.Globalization.CultureInfo.InvariantCulture)+"},\"schema\":{\"properties\":{\"presentValue\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100}}}}")!;if((side=="destination"&&env.DestinationUnreliable)||(side=="source"&&env.SourceUnreliable))data["condition"]=JsonNode.Parse("{\"presentValue\":{\"reliability\":\"reliabilityEnumSet.unreliableHigh\"}}");return Json(data.ToJsonString());}
+            if(q.Method==HttpMethod.Patch){if(env.DestinationFailId!=null&&route.EndsWith("/"+env.DestinationFailId))return new(HttpStatusCode.ServiceUnavailable);var b=JsonNode.Parse(await q.Content!.ReadAsStringAsync(ct));if(env.BlockNextWrite){env.BlockNextWrite=false;env.WriteStarted.TrySetResult();if(env.CancelBlockedWrite)await env.ReleaseWrite.Task.WaitAsync(ct);else await env.ReleaseWrite.Task;}var written=b!["item"]!["presentValue"]!.GetValue<double>();var fail=Interlocked.Exchange(ref env.FailNextPatch,0);
+                if(fail!=1){env.DestinationValues[route.Split('/' )[4]]=written;env.Writes.Enqueue(written);}
+                if(fail!=0)throw new HttpRequestException("synthetic lost write response");
+                return Json("{}");}
+            if(route.EndsWith("/attributes/presentValue")){if(side=="source"){env.SourceReads++;if(env.SourceFailure)return new(HttpStatusCode.ServiceUnavailable){ReasonPhrase="fixture-secret-not-real"};}var value=side=="source"?env.SourceValue:env.ReadbackOverride??env.DestinationValues.GetValueOrDefault(route.Split('/' )[4]);var data=JsonNode.Parse("{\"item\":{\"presentValue\":"+value.ToString(System.Globalization.CultureInfo.InvariantCulture)+"},\"schema\":{\"properties\":{\"presentValue\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100}}}}")!;if(side=="destination"&&env.DestinationMissing&&q.RequestUri.Query.Length==0)data["item"]=new JsonObject();if((side=="destination"&&env.DestinationUnreliable)||(side=="source"&&env.SourceUnreliable))data["condition"]=JsonNode.Parse("{\"presentValue\":{\"reliability\":\"reliabilityEnumSet.unreliableHigh\"}}");return Json(data.ToJsonString());}
             if(q.Method==HttpMethod.Get)return new PreflightScenarios.Fixture().Reply(q);
             throw new Exception("Unexpected mock request "+q.Method+" "+q.RequestUri);
         }

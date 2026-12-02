@@ -2,7 +2,7 @@
 
 Point Bridge is a Windows service with a local web console for copying scalar data into Metasys points. It supports Metasys REST API v5/v6 sources and v4/v5/v6 recipients, optional read-only JSON API sources, and multiple recipient servers. Select API v4 for a Metasys 12 destination and API v5 for Metasys 13. The repository branch is **master**.
 
-Current version: **1.2.8 security release candidate**. [Download the installer and bundle](https://github.com/brettnreno/PointBridge/releases/tag/v1.2.8-rc.1). Builds are unsigned. Earlier releases have operated successfully in the operator's Metasys environment. This candidate passes automated regressions and isolated Windows-service preservation/restart tests; actual MSI upgrade/rollback and full-server reboot remain unverified. Independent Metasys health publishing/notifications remain uncommissioned. This is not a pharmacy safety certification or a replacement for independent monitoring.
+Current code: **1.2.9 telemetry recovery candidate**. [GitHub releases](https://github.com/brettnreno/PointBridge/releases) hosts published Windows packages. Builds are unsigned. [Automatic recovery](app/RECOVERY-AND-DIAGNOSTICS.md#automatic-recovery-for-explicitly-approved-telemetry) is off by default and must be commissioned for each chosen telemetry mapping. Independent Metasys health publishing and notifications remain uncommissioned. This is not a pharmacy safety certification or a replacement for independent monitoring.
 
 ## Appearance
 

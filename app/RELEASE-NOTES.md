@@ -1,4 +1,10 @@
-# Release 1.2.8 — security release candidate
+# Release 1.2.9 — telemetry recovery candidate
+
+Adds opt-in automatic recovery for explicitly allowlisted Metasys telemetry mappings held by a stale unconfirmed direct write. Keeps the existing mapping ID and preserves the unresolved operation separately; uses a fresh source read, with at most one replacement write before requiring confirmation. If the destination is already current, no write is sent. Command and external JSON mappings remain conservative. Recovery is off by default; see RECOVERY-AND-DIAGNOSTICS.md for commissioning and journal downgrade limits.
+
+This build does not reconstruct prior trends, resolve the cause of any prior outage, or commission independent alarms. Follow site acceptance and verify fresh trend samples and independent alert receipt before relying on a deployment.
+
+## Release 1.2.8 history
 
 Protects all external-source URL queries at rest and hides them from public configuration. Legacy queries and application-owned config backups migrate in place without changing effective URLs or journal bindings. Schema version 3 prevents older binaries from silently dropping protected queries. Recovery password hashes gain version/work-factor metadata and upgrade on successful login without changing account IDs, passwords, or session stamps.
 
