@@ -49,6 +49,49 @@ public class Bridge(Store store) : BackgroundService
         }
         finally { controls.Release(); }
     }
+    static bool RecoveryEligible(Mapping mapping) => mapping.SourceKind == "metasys" &&
+        mapping.WriteMode == "attribute" && mapping.SourceAttribute == "presentValue" &&
+        mapping.DestinationAttribute == "presentValue" && mapping.CommandPriority == null;
+    string RecoveryApproval(Mapping mapping)
+    {
+        var binding = RecoveryJournal.Binding(store,mapping,mapping.SourceObject,mapping.DestinationObject);
+        return RecoveryJournal.ValueHash(JsonValue.Create($"{binding}|{store.Config.Source.ApiVersion}|{mapping.DestinationConnectionId}")!);
+    }
+    bool RecoveryApproved(Mapping mapping) => RecoveryEligible(mapping) &&
+        (store.Config.TelemetryRecoveryApprovals is {} approvals
+            ? approvals.TryGetValue(mapping.Id,out var saved) && saved == RecoveryApproval(mapping)
+            : AutoRecoverTelemetryMappings.Contains(mapping.Id));
+    public RecoveryOptions RecoverySettings()
+    {
+        var candidates=store.Config.Mappings.Where(RecoveryEligible).ToArray();
+        var rows=candidates.Select(m=>new RecoveryChoice(m.Id,m.Name,m.SourceObject,
+            store.Get(Store.DestinationSide(m)).BaseUrl + " · " + m.DestinationObject,m.Enabled,RecoveryApproved(m))).ToArray();
+        // Refuse to save a stale dialog after another admin changes a setting or a point binding.
+        var revision=RecoveryJournal.ValueHash(System.Text.Json.JsonSerializer.SerializeToNode(
+            new { rows, bindings=candidates.Select(RecoveryApproval).ToArray() })!);
+        return new(Armed,revision,rows);
+    }
+    public async Task SaveRecoverySettings(RecoverySelection request)
+    {
+        await controls.WaitAsync();
+        try
+        {
+            if (Armed) throw new UserInputException("Pause transfers before changing automatic recovery.");
+            if(request.MappingIds==null || request.MappingIds.Length>4096 ||
+                request.MappingIds.Any(id=>!Guid.TryParseExact(id,"D",out _)) ||
+                request.MappingIds.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=request.MappingIds.Length)
+                throw new UserInputException("Select valid mapping IDs, without duplicates.");
+            if(request.Revision!=RecoverySettings().Revision)
+                throw new UserInputException("Mapping settings changed. Close and reopen Automatic recovery before saving.");
+            var eligible=store.Config.Mappings.Where(RecoveryEligible).ToDictionary(m=>m.Id,StringComparer.Ordinal);
+            if(request.MappingIds.Any(id=>!eligible.ContainsKey(id)))
+                throw new UserInputException("Only existing Metasys-to-Metasys direct attribute mappings can be selected.");
+            var approvals=request.MappingIds.ToDictionary(id=>id,id=>RecoveryApproval(eligible[id]),StringComparer.Ordinal);
+            await store.Update(next=>next.TelemetryRecoveryApprovals=approvals);
+            Log("info",$"Automatic telemetry recovery settings saved; selected={approvals.Count}. Transfers remain paused.");
+        }
+        finally { controls.Release(); }
+    }
     public async Task SetArmed(bool value)
     {
         await controls.WaitAsync();
@@ -231,8 +274,7 @@ public class Bridge(Store store) : BackgroundService
                                 await Readback(record.ValueHash, operation, false);
                                 if (state.State != "Healthy")
                                 {
-                                    if (AutoRecoverTelemetryMappings.Contains(x.m.Id) && x.m.SourceKind=="metasys" &&
-                                        x.m.WriteMode=="attribute" && x.validation.Destination!.Writable &&
+                                    if (RecoveryApproved(x.m) && x.validation.Destination!.Writable &&
                                         state.FailureCode=="readback-mismatch" && x.m.DestinationValue is JsonValue observed &&
                                         value is JsonValue && SchemaRules.Validate(observed,x.validation.Destination.Schema)==null &&
                                         RecoveryClock.GetUtcNow()-record.At>=PendingRecoveryDelay)

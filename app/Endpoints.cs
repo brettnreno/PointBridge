@@ -163,6 +163,13 @@ public static class Endpoints
             return new { success = true };
         });
 
+        app.MapGet("/api/recovery-settings",(Bridge bridge) => bridge.RecoverySettings());
+        app.MapPut("/api/recovery-settings",async (RecoverySelection request, Bridge bridge) =>
+        {
+            await bridge.SaveRecoverySettings(request);
+            return bridge.RecoverySettings();
+        });
+
         app.MapPost("/api/runtime", async (RuntimeRequest request, Bridge bridge) =>
         {
             await bridge.SetArmed(request.Armed);

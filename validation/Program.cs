@@ -8,6 +8,7 @@ if(args.Contains("--recovery-only")){
     await Test("Allowlisted telemetry supersedes stale unconfirmed writes at most once",BridgeScenario.AutomaticTelemetryRecovery);
     await Test("Actual bridge restart readback, drift and unavailable journal",BridgeScenario.DurableRestart);
     await Test("Legacy journals, atomic supersession and unsent replacement restart",RecoveryScenarios.LegacyAndUnsentReplacement);
+await Test("Portal recovery bulk save, bound approvals and persisted selection",RecoveryScenarios.RecoveryPortalSettings);
     return;
 }
 const string id = "32cfddc0-411f-5b9e-9a6d-442cb62fecbb";
@@ -133,6 +134,7 @@ await Test("Allowlisted telemetry supersedes stale unconfirmed writes at most on
 await Test("Actual bridge restart readback, drift and unavailable journal",BridgeScenario.DurableRestart);
 await Test("External observation ordering survives process restart",ExtensionScenarios.DurableSourceOrdering);
 await Test("Legacy journals, atomic supersession and unsent replacement restart",RecoveryScenarios.LegacyAndUnsentReplacement);
+await Test("Portal recovery bulk save, bound approvals and persisted selection",RecoveryScenarios.RecoveryPortalSettings);
 await Test("Corrupt/incomplete journal holds writes",RecoveryScenarios.CorruptAndIncomplete);
 await Test("Journal disk-full, single writer and changed binding",RecoveryScenarios.StorageAndBinding);
 await Test("Bounded diagnostic export secret canaries",RecoveryScenarios.ExportRedaction);

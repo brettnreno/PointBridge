@@ -261,7 +261,7 @@ public static class BridgeScenario
         foreach(var scenario in new[]{"lost-ack","never-landed","already-current","retry-still-mismatches","unreliable","missing","not-allowlisted","too-recent"})
         {
             var env=new FakeEnvironment{FailNextPatch=scenario=="lost-ack"?2:1};
-            var store=TestStore(env,"recovery");
+            var store=TestStore(env,Guid.NewGuid().ToString());
             var mapping=store.Config.Mappings.Single();
             var binding=RecoveryJournal.Binding(store,mapping,SourceId,DestinationId);
             var originalHash=RecoveryJournal.ValueHash(JsonValue.Create(10)!);
@@ -286,10 +286,12 @@ public static class BridgeScenario
             var expectedCode=scenario is "lost-ack" or "never-landed" or "already-current"?"none":"prior-write-unconfirmed";
             for(var restart=0;restart<2;restart++){
                 using var bridge=new Bridge(store){
-                    AutoRecoverTelemetryMappings=scenario=="not-allowlisted"?new HashSet<string>():new HashSet<string>{mapping.Id},
+                    AutoRecoverTelemetryMappings=scenario is "not-allowlisted" or "never-landed"?new HashSet<string>():new HashSet<string>{mapping.Id},
                     RecoveryClock=scenario=="too-recent"?TimeProvider.System:new AdvanceRecoveryClock(),
                     HealthCheckInterval=TimeSpan.FromMilliseconds(120)
                 };
+                if(scenario=="never-landed" && restart==0)
+                    await bridge.SaveRecoverySettings(new([mapping.Id],bridge.RecoverySettings().Revision));
                 await bridge.StartAsync(default);await bridge.SetArmed(true);
                 try{
                     try { await Until(()=>bridge.Health.Any(h=>h.CompletedChecks>=2&&h.FailureCode==expectedCode),"automatic telemetry recovery "+scenario,8); }

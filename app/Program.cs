@@ -145,7 +145,7 @@ app.Use(async (context, next) =>
     var publicEndpoint = path == "/api/session" || path == "/api/auth/login" || path == "/api/auth/metasys/login" || path == "/api/auth/setup" || path == "/api/auth/metasys/bootstrap";
     if (!publicEndpoint && context.User.Identity?.IsAuthenticated != true)
     { context.Response.StatusCode = 401; await context.Response.WriteAsJsonAsync(new { error = "Sign in to continue." }); return; }
-    var requiresAdmin = path.StartsWithSegments("/api/connections") || path.StartsWithSegments("/api/auth/users") || path.StartsWithSegments("/api/metasys");
+    var requiresAdmin = path.StartsWithSegments("/api/connections") || path.StartsWithSegments("/api/auth/users") || path.StartsWithSegments("/api/metasys") || path.StartsWithSegments("/api/recovery-settings");
     if (requiresAdmin && !context.User.IsInRole("Admin"))
     { context.Response.StatusCode = 403; await context.Response.WriteAsJsonAsync(new { error = "Administrator permission is required." }); return; }
     if (context.Request.Method is not ("GET" or "HEAD"))

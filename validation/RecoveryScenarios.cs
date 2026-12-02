@@ -92,6 +92,53 @@ public static class RecoveryScenarios
         using(var tampered=new RecoveryJournal(dir))Expect(()=>tampered.Read(id,Binding),"journal-corrupt");
         return Task.CompletedTask;
     }
+    static async Task Rejected(Task action,string message)
+    {
+        try{await action;throw new Exception("Expected rejection: "+message);}
+        catch(UserInputException e){Check(e.Message.Contains(message),"controlled rejection: "+message);}
+    }
+    public static async Task RecoveryPortalSettings()
+    {
+        var dir=Dir(); var provider=new EphemeralDataProtectionProvider();
+        var ids=Enumerable.Range(0,15).Select(_=>Guid.NewGuid().ToString()).ToArray();
+        var command=Guid.NewGuid().ToString();var external=Guid.NewGuid().ToString();
+        using(var store=new Store(provider,new(dir))){
+            await store.Update(next=>{
+                next.Source.BaseUrl="https://source.invalid";
+                next.Destination.BaseUrl="https://recipient.invalid";
+                foreach(var id in ids)next.Mappings.Add(new(){Id=id,Name=id,SourceObject=Guid.NewGuid().ToString(),DestinationObject=Guid.NewGuid().ToString()});
+                next.Mappings.Add(new(){Id=command,WriteMode="command"});
+                next.Mappings.Add(new(){Id=external,SourceKind="json"});
+            });
+            using var bridge=new Bridge(store){AutoRecoverTelemetryMappings=new HashSet<string>{ids[0]}};
+            var before=bridge.RecoverySettings();
+            Check(!before.Armed&&before.Mappings.Length==15&&before.Mappings.Count(x=>x.Selected)==1,"legacy selection is visible; commands and JSON are excluded");
+            await Rejected(bridge.SaveRecoverySettings(new([command],before.Revision)),"Only existing");
+            await Rejected(bridge.SaveRecoverySettings(new([external],before.Revision)),"Only existing");
+            await Rejected(bridge.SaveRecoverySettings(new([ids[0],ids[0]],before.Revision)),"without duplicates");
+            await bridge.SaveRecoverySettings(new(ids,before.Revision));
+            var saved=bridge.RecoverySettings();
+            Check(!bridge.Armed&&saved.Mappings.All(x=>x.Selected),"all 15 save in one request, without arming or starting a worker");
+            await Rejected(bridge.SaveRecoverySettings(new([],before.Revision)),"changed");
+            await store.Update(next=>next.Mappings[0].DestinationObject=Guid.NewGuid().ToString());
+            var changed=bridge.RecoverySettings();
+            Check(changed.Mappings.Count(x=>x.Selected)==14&&!changed.Mappings.Single(x=>x.Id==ids[0]).Selected,"changed target invalidates its approval");
+            await Rejected(bridge.SaveRecoverySettings(new(ids,saved.Revision)),"changed");
+        }
+        using(var reopened=new Store(provider,new(dir))){
+            using var bridge=new Bridge(reopened){AutoRecoverTelemetryMappings=new HashSet<string>{ids[0]}};
+            var options=bridge.RecoverySettings();
+            Check(options.Mappings.Count(x=>x.Selected)==14,"approved selections persist after process restart");
+            await bridge.SaveRecoverySettings(new([],options.Revision));
+            Check(bridge.RecoverySettings().Mappings.All(x=>!x.Selected),"clearing all overrides the legacy allowlist");
+            await reopened.Update(next=>next.TransfersEnabled=true);
+        }
+        using(var reopened=new Store(provider,new(dir))){
+            using var running=new Bridge(reopened);
+            await Rejected(running.SaveRecoverySettings(new(ids,running.RecoverySettings().Revision)),"Pause transfers");
+            Check(running.Armed&&running.RecoverySettings().Mappings.All(x=>!x.Selected),"a rejected save cannot pause or arm transfers or change permissions");
+        }
+    }
     public static Task ExportRedaction()
     {
         var dir=Dir();var store=new Store(new EphemeralDataProtectionProvider(),new(dir));const string canary="SENSITIVE_CANARY_credential_payload_cookie_header";

@@ -33,7 +33,8 @@ try{
         }
     }
     & $node (Join-Path $root 'validation/ui-theme.mjs');if($LASTEXITCODE -ne 0){throw 'Theme tests failed.'}
-    foreach($file in @('app/wwwroot/app.js','app/wwwroot/extensions.js','app/wwwroot/metasys-setup.js','app/wwwroot/explorer.js','app/wwwroot/theme.js')){& $node --check $file;if($LASTEXITCODE -ne 0){throw 'JavaScript syntax check failed.'}}
+    & $node (Join-Path $root 'validation/recovery-settings-ui.mjs');if($LASTEXITCODE -ne 0){throw 'Recovery settings UI tests failed.'}
+    foreach($file in @('app/wwwroot/recovery-settings.js','app/wwwroot/app.js','app/wwwroot/extensions.js','app/wwwroot/metasys-setup.js','app/wwwroot/explorer.js','app/wwwroot/theme.js')){& $node --check $file;if($LASTEXITCODE -ne 0){throw 'JavaScript syntax check failed.'}}
     & (Join-Path $PSScriptRoot 'Test-HttpsGuard.ps1')
     & (Join-Path $PSScriptRoot 'Test-ServiceUpgrade.ps1') -LogDirectory (Join-Path $LogDirectory 'service-upgrade')
 }finally{Pop-Location}

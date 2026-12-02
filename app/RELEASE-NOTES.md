@@ -1,4 +1,8 @@
-# Release 1.2.9 — telemetry recovery candidate
+# Release 1.2.10 — recovery settings in the portal
+
+Administrators can select approved telemetry mappings together from **Point mappings → Automatic recovery**. Saving works without a settings file or service restart, requires transfers to be paused, and never starts them. Command and external JSON mappings are excluded. A changed binding must be approved again. Existing 1.2.9 file settings remain effective until the first portal save, which takes precedence. Recovery and independent monitoring requirements are otherwise unchanged.
+
+## Release 1.2.9 history
 
 Adds opt-in automatic recovery for explicitly allowlisted Metasys telemetry mappings held by a stale unconfirmed direct write. Keeps the existing mapping ID and preserves the unresolved operation separately; uses a fresh source read, with at most one replacement write before requiring confirmation. If the destination is already current, no write is sent. Command and external JSON mappings remain conservative. Recovery is off by default; see RECOVERY-AND-DIAGNOSTICS.md for commissioning and journal downgrade limits.
 

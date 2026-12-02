@@ -14,6 +14,7 @@ async function request(c,path,method='GET',body){
 async function session(c){const r=await request(c,'/api/session');c.csrf=r.json.csrfToken;return r.json;}
 const admin=client(), op=client();
 check((await request(client(),'/api/health/mappings')).status===401,'health diagnostics require authentication');
+check((await request(client(),'/api/recovery-settings')).status===401,'recovery settings require authentication');
 check((await request(client(),'/api/health/watchdog-frame')).status===401,'watchdog frame diagnostics require authentication');
 const initial=await session(admin);
 check(initial.loginOnlyAcceptance&&initial.metasysLoginAvailable,'actual staged startup enables only isolated login acceptance');
@@ -32,6 +33,9 @@ check(frame.status===200&&frame.json.schemaVersion===1&&!frame.json.overallHealt
 check(frame.json.scope.includes('physical-observation-age-not-established'),'watchdog diagnostic scope states field freshness limitation');
 check((await request(op,'/api/auth/users')).status===200,'authenticated configured Metasys user can manage users');
 check((await request(op,'/api/runtime','POST',{armed:true})).status===403,'login-only instance cannot arm transfers');
+const recovery=await request(op,'/api/recovery-settings');
+check(recovery.status===200&&recovery.json.armed===false,'administrator can inspect recovery settings');
+check((await request(op,'/api/recovery-settings','PUT',{mappingIds:[],revision:recovery.json.revision})).status===403,'login-only instance cannot change recovery settings');
 check((await request(admin,'/api/runtime','POST',{armed:true})).status===403,'local administrator cannot arm login-only transfers');
 check((await request(admin,'/api/connections/source','POST',{})).status===403,'login-only instance blocks connection changes');
 if(initial.connectionTestsAllowed){

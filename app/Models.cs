@@ -3,6 +3,9 @@ using System.Text.Json.Nodes;
 public record DataLocation(string Path);
 public record RuntimeRequest(bool Armed);
 public record ExtensionRequest(bool Enabled);
+public record RecoverySelection(string[] MappingIds, string Revision);
+public record RecoveryChoice(string Id, string Name, string Source, string Destination, bool Enabled, bool Selected);
+public record RecoveryOptions(bool Armed, string Revision, RecoveryChoice[] Mappings);
 
 public class Connection
 {
@@ -43,6 +46,8 @@ public class Settings
     public Connection Source { get; set; } = new();
     public Connection Destination { get; set; } = new();
     public List<Mapping> Mappings { get; set; } = [];
+    // Null means retain migration compatibility with the original optional websettings allowlist.
+    public Dictionary<string, string>? TelemetryRecoveryApprovals { get; set; }
 }
 
 public class PointInfo

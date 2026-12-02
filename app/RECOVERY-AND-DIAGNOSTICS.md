@@ -18,17 +18,14 @@ This does not guarantee exactly-once commands. A matching value can be produced 
 
 Default: off for all mappings, including existing installations. An administrator can opt in only after confirming that the destination is a telemetry mirror, not a control, setpoint, interlock, or shared writer target, and that a repeat of the same direct scalar assignment is safe. Do not opt in to unreviewed mappings. Use an isolated test with the same API versions and object type first, and maintain independent stale-data alarms.
 
-In the protected service data directory, merge a `Reliability` section into the existing `websettings.json` (preserve existing settings). Set `AutoRecoverTelemetryMappings` to the list of selected mapping GUIDs. A signed-in operator can identify `mappings[].id` from the local Point Bridge `/api/state` response; do not share that response. Example (replace the example GUID):
+### Configure in the web portal
 
-```json
-{
-  "Reliability": {
-    "AutoRecoverTelemetryMappings": ["f7fde4ef-6ed1-440e-b626-ce7f749c3e90"]
-  }
-}
-```
+1. Sign in as a Point Bridge administrator, open **Point mappings**, and pause transfers in the approved maintenance window.
+2. Click **Automatic recovery**. Filter the list, then select only the reviewed telemetry mappings. **Select shown** selects the current filtered list; it does not select items outside the filter. Commands and external JSON sources are excluded.
+3. Click **Save recovery settings**. The selection is applied without a service restart and transfers stay paused. A changed source or destination binding must be approved again. A dialog made stale by another admin's changes must be reopened.
+4. Independently confirm site monitoring and follow the approved start and verification procedure.
 
-Back up the protected data directory and pause transfers before applying this setting. Restart only Point Bridge for the setting to take effect. Before a site-approved re-arm, verify the selected mappings and independently monitor the receiving system. This setting does not enable paused transfers.
+Portal settings take precedence over the optional original 1.2.9 `Reliability:AutoRecoverTelemetryMappings` setting in `websettings.json`. Existing file-based selections appear until the first portal save; saving an empty selection explicitly disables the feature even if the file lists IDs. The MSI does not create `websettings.json`, and no file is needed to configure recovery in the portal.
 
 After at least five minutes, a pending operation on an opted-in Metasys-to-Metasys direct attribute mapping can be superseded without changing the mapping ID. A fresh source read must pass normal quality and schema checks. The destination must allow direct writes and return a valid scalar that differs from the pending fingerprint; an explicitly unreliable readback, missing value, transport failure, changed binding, command mapping, or external JSON source does not qualify. Like normal transfers, an API that omits the quality field is reported as unreported, not as verified quality. Only opt in where the site's API response is suitable for this decision.
 

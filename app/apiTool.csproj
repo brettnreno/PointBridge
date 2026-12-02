@@ -3,8 +3,8 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <Version>1.2.9</Version>
-    <InformationalVersion>1.2.9-rc.1</InformationalVersion>
+    <Version>1.2.10</Version>
+    <InformationalVersion>1.2.10-rc.1</InformationalVersion>
     <AssemblyTitle>Metasys Point Bridge</AssemblyTitle>
     <Product>Metasys Point Bridge</Product>
     <Description>Windows service and web management console for Metasys point synchronization.</Description>
